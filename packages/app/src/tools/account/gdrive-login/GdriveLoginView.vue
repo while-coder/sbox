@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import { toast } from '@qingfeng346/ui-kit/composables/message.ts'
+import { native } from '../../../platform/native'
 import { GDRIVE_SCOPES, oauthLogin, type GdriveCreds } from './native'
 import { saveTextFile } from '@sbox/ui/save'
 
@@ -14,46 +15,35 @@ const creds = ref<GdriveCreds | null>(null)
 const copiedKey = ref('')
 const savedHint = ref('')
 
-const scopeOptions = [
+const googleLinks = {
+  cloudConsole: 'https://console.cloud.google.com/',
+  authPlatform: 'https://console.cloud.google.com/auth/overview',
+  playConsole: 'https://play.google.com/console/',
+  authorizedApps: 'https://myaccount.google.com/connections',
+}
+
+const scopeGroups = [
   {
-    value: GDRIVE_SCOPES.driveMetadataReadonly,
-    label: 'Google Drive · 仅读取文件信息',
-    hint: '查看文件列表、名称等元数据',
+    label: 'Google Drive · 所有类型的文件',
+    options: [
+      { value: GDRIVE_SCOPES.driveMetadataReadonly, label: '仅查找文件和查看信息', hint: '查看名称、类型和文件 ID，可用于按名称定位表格。' },
+      { value: GDRIVE_SCOPES.driveReadonly, label: '只读文件内容（含表格）', hint: '可下载 PDF，也可读取 Google 表格的单元格。' },
+      { value: GDRIVE_SCOPES.drive, label: '新建、读写和管理文件（含表格）', hint: '可新建表格、上传文件，也可编辑和管理账号有权操作的文件。' },
+    ],
   },
   {
-    value: GDRIVE_SCOPES.driveFile,
-    label: 'Google Drive · 读写应用获准访问的文件',
-    hint: '限应用创建或用户授权给应用的文件，包括 Google 表格',
+    label: 'Google Sheets · 仅 Google 表格',
+    options: [
+      { value: GDRIVE_SCOPES.spreadsheetsReadonly, label: '只读已有表格', hint: '用表格链接或 ID 定位表格后，读取单元格数据。' },
+      { value: GDRIVE_SCOPES.spreadsheets, label: '新建和读写表格', hint: '可新建 Google 表格文件，也可读取和修改已有表格的单元格、管理页签。' },
+    ],
   },
   {
-    value: GDRIVE_SCOPES.driveReadonly,
-    label: 'Google Drive · 只读所有可访问的文件',
-    hint: '查看和下载 Drive 文件，也可通过 Sheets API 读取表格内容',
-  },
-  {
-    value: GDRIVE_SCOPES.drive,
-    label: 'Google Drive · 完整访问',
-    hint: '查看、下载、上传和管理所有可访问的 Drive 文件，包括通过 Sheets API 读写表格',
-  },
-  {
-    value: GDRIVE_SCOPES.spreadsheetsReadonly,
-    label: 'Google Sheets · 只读',
-    hint: '读取账号可访问的 Google 表格',
-  },
-  {
-    value: GDRIVE_SCOPES.spreadsheets,
-    label: 'Google Sheets · 读写',
-    hint: '按账号权限读取、创建和编辑 Google 表格',
-  },
-  {
-    value: GDRIVE_SCOPES.androidpublisher,
-    label: 'Google Play · 发布、订单和应用管理',
-    hint: '可执行的操作及可访问的应用由 Play Console 中的账号权限决定',
-  },
-  {
-    value: GDRIVE_SCOPES.playDeveloperReporting,
-    label: 'Google Play · 开发者报告',
-    hint: '通过独立的 Reporting API 读取 Android vitals 等应用指标',
+    label: 'Google Play',
+    options: [
+      { value: GDRIVE_SCOPES.androidpublisher, label: '发布、订单和应用管理', hint: '实际权限由 Play Console 中的账号权限决定' },
+      { value: GDRIVE_SCOPES.playDeveloperReporting, label: '开发者报告', hint: '读取 Android vitals 等应用指标' },
+    ],
   },
 ]
 
@@ -77,12 +67,19 @@ async function start() {
   savedHint.value = ''
   phase.value = 'logging_in'
   try {
-    // 留空时由 Rust 侧回退到内置客户端
-    creds.value = await oauthLogin(clientId.value.trim(), clientSecret.value.trim(), selectedScopes.value)
+    creds.value = await oauthLogin(clientId.value, clientSecret.value, selectedScopes.value)
     phase.value = 'done'
   } catch (e: any) {
     phase.value = 'idle'
     toast.show('error', String(e?.message || e))
+  }
+}
+
+async function openInBrowser(url: string) {
+  try {
+    await native.openExternalUrl(url)
+  } catch (error) {
+    toast.show('error', `无法打开系统浏览器：${String(error)}`)
   }
 }
 
@@ -118,10 +115,9 @@ function reset() {
 
 <template>
   <div class="gdrive">
-    <h2>Google Drive 登录</h2>
+    <h2>Google API 授权</h2>
     <p class="lead">
-      用浏览器走一遍 Google OAuth 授权（系统内置公共客户端，直接登录即可），按需勾选
-      Drive / Sheets / Google Play 权限，拿到 refresh token 后保存为 Google auth 格式的授权文件。
+      在浏览器中完成 Google OAuth 授权后，保存供命令行使用的授权文件。
     </p>
 
     <section v-if="phase === 'idle'" class="card">
@@ -130,7 +126,7 @@ function reset() {
         <ol class="guide">
           <li>
             打开
-            <a class="link" href="https://console.cloud.google.com/" target="_blank" rel="noreferrer">Google Cloud Console</a>，
+            <a class="link" :href="googleLinks.cloudConsole" @click.prevent="openInBrowser(googleLinks.cloudConsole)">Google Cloud Console</a>，
             在顶部项目选择器里新建或选中一个项目。
           </li>
           <li>
@@ -139,7 +135,7 @@ function reset() {
           </li>
           <li>
             打开左侧
-            <a class="link" href="https://console.cloud.google.com/auth/overview" target="_blank" rel="noreferrer">Google Auth Platform</a>
+            <a class="link" :href="googleLinks.authPlatform" @click.prevent="openInBrowser(googleLinks.authPlatform)">Google Auth Platform</a>
             （即旧版「OAuth 权限请求页面」，首次使用会引导你配置）：在
             <strong>品牌塑造（Branding）</strong>里填好应用名称、支持邮箱等必填项，User Type 选
             <strong>外部（External）</strong>。
@@ -177,37 +173,36 @@ function reset() {
           <label class="input-label">Client Secret</label>
           <input v-model="clientSecret" class="input" type="password" placeholder="留空使用内置客户端" />
         </div>
-        <div class="input-row" style="align-items: flex-start">
-          <label class="input-label" style="padding-top: 6px">授权范围</label>
-          <div class="scope-list">
-            <label v-for="option in scopeOptions" :key="option.value" class="scope-item">
-              <input v-model="selectedScopes" type="checkbox" :value="option.value" />
-              <span class="scope-text">
-                <strong>{{ option.label }}</strong>
-                <small>{{ option.hint }}</small>
-              </span>
-            </label>
-            <p v-if="selectedScopes.includes(GDRIVE_SCOPES.androidpublisher)" class="hint">
-              发布、订单和应用管理共用一个 OAuth scope。要限制到指定应用或操作，请在
-              <a class="link" href="https://play.google.com/console/" target="_blank" rel="noreferrer">Play Console</a>
-              的「用户和权限」中配置，例如仅允许测试轨道发布。
-            </p>
-          </div>
-        </div>
+        <p class="scope-note">Google 表格也属于 Drive 文件。只需新建或读写表格时，选 Sheets 权限即可。需要按名称找表格时，可加 Drive 的「仅查找文件和查看信息」。</p>
+        <fieldset v-for="group in scopeGroups" :key="group.label" class="scope-group">
+          <legend class="group-title">{{ group.label }}</legend>
+          <label v-for="option in group.options" :key="option.value" class="scope-item">
+            <input v-model="selectedScopes" type="checkbox" :value="option.value" />
+            <span class="scope-text">
+              <strong>{{ option.label }}</strong>
+              <small>{{ option.hint }}</small>
+            </span>
+          </label>
+          <p v-if="group.label === 'Google Play' && selectedScopes.includes(GDRIVE_SCOPES.androidpublisher)" class="hint">
+            在 <a class="link" :href="googleLinks.playConsole" @click.prevent="openInBrowser(googleLinks.playConsole)">Play Console</a>
+            的「用户和权限」中可限制指定应用和操作，例如仅允许测试轨道发布。
+          </p>
+        </fieldset>
       </div>
       <div class="actions">
         <button class="btn" :disabled="!selectedScopes.length" @click="start">浏览器登录</button>
+        <button type="button" class="btn btn-outline" @click="openInBrowser(googleLinks.authorizedApps)">查看已授权应用</button>
       </div>
       <p class="hint">
-        全程在你本机完成、不经过第三方服务器。若提示「未返回 refresh token」，多半是该账号此前已授权过本应用，到
-        <a class="link" href="https://myaccount.google.com/permissions" target="_blank" rel="noreferrer">账号权限页</a>
-        撤销后重试。调整授权范围后需重新登录才会生效。
+        在 Google 账号的应用列表中可以查看权限或撤销授权。若提示「未返回 refresh token」，可以撤销旧授权后重试。
       </p>
     </section>
 
     <section v-else-if="phase === 'logging_in'" class="card">
       <div class="status">已在系统浏览器打开 Google 授权页，等待你完成授权…</div>
-      <p class="hint">在浏览器里选择账号并同意授权后，这里会自动继续。最长等待 5 分钟。</p>
+      <p class="hint">
+        在浏览器里选择账号并同意授权后，这里会自动继续。最长等待 5 分钟。
+      </p>
     </section>
 
     <section v-else-if="phase === 'done' && creds" class="card">
@@ -302,7 +297,9 @@ function reset() {
   font: 13px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace;
 }
 
-.scope-list { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.scope-note { margin: 8px 0 12px; font-size: 12px; line-height: 1.5; color: var(--fg-muted); }
+.scope-group { min-width: 0; margin: 0 0 14px; padding: 0; border: 0; display: flex; flex-direction: column; gap: 6px; }
+.scope-group:last-child { margin-bottom: 0; }
 .scope-item { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
 .scope-item input { margin-top: 2px; }
 .scope-text { display: flex; flex-direction: column; gap: 2px; }

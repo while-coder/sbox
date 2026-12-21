@@ -39,4 +39,4 @@ sbox 是一个桌面工具箱，提供常用的格式处理、生成校验、图
 ### 账号 / 设备
 
 - 小爱登录：登录小米账号，导出小爱相关接入信息。
-- Google Drive 登录：完成浏览器授权，导出 Google Drive 接入所需信息。
+- Google API 授权：在浏览器中授权 Drive、Sheets 或 Google Play，导出 OAuth 授权文件。

@@ -3,7 +3,7 @@ use base64::Engine;
 use serde::Serialize;
 use sha2::Digest;
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
@@ -27,7 +27,6 @@ const BUILTIN_CLIENT_SECRET: &str = match option_env!("GDRIVE_BUILTIN_CLIENT_SEC
 const ALLOWED_SCOPES: &[&str] = &[
     "https://www.googleapis.com/auth/drive",
     "https://www.googleapis.com/auth/drive.readonly",
-    "https://www.googleapis.com/auth/drive.file",
     "https://www.googleapis.com/auth/drive.metadata.readonly",
     "https://www.googleapis.com/auth/spreadsheets",
     "https://www.googleapis.com/auth/spreadsheets.readonly",
@@ -65,14 +64,6 @@ pub async fn gdrive_oauth_login(
     client_secret: String,
     scopes: Option<Vec<String>>,
 ) -> Result<GdriveCreds, String> {
-    let client_id = client_id.trim().to_string();
-    let client_secret = client_secret.trim().to_string();
-    // 留空时回退到内置客户端；两者皆无才报错。
-    let client_id = if client_id.is_empty() { BUILTIN_CLIENT_ID.to_string() } else { client_id };
-    let client_secret = if client_secret.is_empty() { BUILTIN_CLIENT_SECRET.to_string() } else { client_secret };
-    if client_id.is_empty() || client_secret.is_empty() {
-        return Err("请填写 Client ID 与 Client Secret".into());
-    }
     // 校验 scope 白名单并去重。
     let mut allowed: Vec<&str> = Vec::new();
     for requested in scopes.unwrap_or_default() {
@@ -93,6 +84,21 @@ pub async fn gdrive_oauth_login(
         return Err("请至少选择一项授权范围".into());
     }
     let scope = allowed.join(" ");
+    let client_id = client_id.trim();
+    let client_secret = client_secret.trim();
+    let client_id = if client_id.is_empty() {
+        BUILTIN_CLIENT_ID
+    } else {
+        client_id
+    };
+    let client_secret = if client_secret.is_empty() {
+        BUILTIN_CLIENT_SECRET
+    } else {
+        client_secret
+    };
+    if client_id.is_empty() || client_secret.is_empty() {
+        return Err("请填写 Client ID 与 Client Secret".into());
+    }
 
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("绑定本地端口失败: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
@@ -106,25 +112,23 @@ pub async fn gdrive_oauth_login(
 
     let auth_url = format!(
         "{AUTH_ENDPOINT}?client_id={}&redirect_uri={}&response_type=code&scope={}&access_type=offline&prompt=consent&state={}&code_challenge={}&code_challenge_method=S256",
-        urlencoding::encode(&client_id),
+        urlencoding::encode(client_id),
         urlencoding::encode(&redirect_uri),
         urlencoding::encode(&scope),
         urlencoding::encode(&state),
         urlencoding::encode(&code_challenge),
     );
-
     open::that(&auth_url).map_err(|e| format!("打开系统浏览器失败: {e}"))?;
 
-    let expected_state = state.clone();
-    let code = tokio::task::spawn_blocking(move || wait_for_code(listener, &expected_state))
+    let code = tokio::task::spawn_blocking(move || wait_for_code(listener, &state))
         .await
         .map_err(|e| format!("内部任务错误: {e}"))??;
 
     let client = reqwest::Client::new();
     let params = [
         ("code", code.as_str()),
-        ("client_id", client_id.as_str()),
-        ("client_secret", client_secret.as_str()),
+        ("client_id", client_id),
+        ("client_secret", client_secret),
         ("redirect_uri", redirect_uri.as_str()),
         ("grant_type", "authorization_code"),
         ("code_verifier", code_verifier.as_str()),
@@ -170,10 +174,9 @@ pub async fn gdrive_oauth_login(
         .and_then(|v| v.as_str())
         .unwrap_or_default()
         .to_string();
-
     Ok(GdriveCreds {
-        client_id,
-        client_secret,
+        client_id: client_id.to_owned(),
+        client_secret: client_secret.to_owned(),
         refresh_token,
         scope: granted_scope,
         access_token,
@@ -195,7 +198,7 @@ fn generate_pkce() -> (String, String) {
     (verifier, challenge)
 }
 
-/// 非阻塞 accept 轮询，等待 Google 的授权回调；500ms 间隔，5 分钟超时。
+/// 等待 Google 的授权回调，最长 5 分钟。
 fn wait_for_code(listener: TcpListener, expected_state: &str) -> Result<String, String> {
     let started = Instant::now();
     let timeout = Duration::from_secs(300);
@@ -206,27 +209,26 @@ fn wait_for_code(listener: TcpListener, expected_state: &str) -> Result<String, 
         match listener.accept() {
             Ok((mut stream, _)) => {
                 let query = read_request_query(&mut stream);
-                let params = parse_query(&query);
+                let mut params = parse_query(&query);
 
+                if !params.contains_key("code") && !params.contains_key("error") {
+                    respond_status(&mut stream, "404 Not Found");
+                    continue;
+                }
+                if params.get("state").map(String::as_str) != Some(expected_state) {
+                    respond_html(&mut stream, "state 校验失败，请重试。");
+                    continue;
+                }
                 if let Some(err) = params.get("error") {
                     respond_html(&mut stream, "授权被拒绝或失败，可关闭本页返回 sbox。");
                     return Err(format!("授权失败: {err}"));
                 }
-                match params.get("code") {
-                    Some(code) => {
-                        if params.get("state").map(String::as_str) != Some(expected_state) {
-                            respond_html(&mut stream, "state 校验失败，请重试。");
-                            return Err("state 校验失败（可能存在 CSRF 风险），请重试".into());
-                        }
-                        respond_html(&mut stream, "登录成功！已获取授权，可关闭本页返回 sbox。");
-                        return Ok(code.clone());
-                    }
-                    None => {
-                        // 非授权回调（如浏览器探测 /favicon.ico），忽略，继续等
-                        respond_status(&mut stream, "404 Not Found");
-                        continue;
-                    }
-                }
+                let Some(code) = params.remove("code").filter(|code| !code.is_empty()) else {
+                    respond_html(&mut stream, "Google 未返回授权码，请返回 sbox 重试。");
+                    return Err("Google 未返回授权码".into());
+                };
+                respond_html(&mut stream, "已收到 Google 授权，请返回 sbox 查看结果。");
+                return Ok(code);
             }
             Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(200));
@@ -239,11 +241,13 @@ fn wait_for_code(listener: TcpListener, expected_state: &str) -> Result<String, 
 
 /// 读取请求首行，取出 query 串（GET /path?<query> HTTP/1.1）。
 fn read_request_query(stream: &mut TcpStream) -> String {
-    let mut buf = [0u8; 4096];
-    let n = stream.read(&mut buf).unwrap_or(0);
-    let req = String::from_utf8_lossy(&buf[..n]);
-    let first = req.lines().next().unwrap_or("");
-    let path = first.split_whitespace().nth(1).unwrap_or("");
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+    let mut line = String::new();
+    let mut request = BufReader::new(stream.take(64 * 1024));
+    if request.read_line(&mut line).is_err() || !line.ends_with('\n') {
+        return String::new();
+    }
+    let path = line.split_whitespace().nth(1).unwrap_or("");
     path.split_once('?').map(|(_, q)| q.to_string()).unwrap_or_default()
 }
 

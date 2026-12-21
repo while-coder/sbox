@@ -12,7 +12,6 @@ export interface GdriveCreds {
 export const GDRIVE_SCOPES = {
   drive: 'https://www.googleapis.com/auth/drive',
   driveReadonly: 'https://www.googleapis.com/auth/drive.readonly',
-  driveFile: 'https://www.googleapis.com/auth/drive.file',
   driveMetadataReadonly: 'https://www.googleapis.com/auth/drive.metadata.readonly',
   spreadsheets: 'https://www.googleapis.com/auth/spreadsheets',
   spreadsheetsReadonly: 'https://www.googleapis.com/auth/spreadsheets.readonly',
