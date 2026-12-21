@@ -9,21 +9,51 @@ type Phase = 'idle' | 'logging_in' | 'done'
 const phase = ref<Phase>('idle')
 const clientId = ref('')
 const clientSecret = ref('')
-const selectedScopes = ref<string[]>([GDRIVE_SCOPES.drive])
+const selectedScopes = ref<string[]>([])
 const creds = ref<GdriveCreds | null>(null)
 const copiedKey = ref('')
 const savedHint = ref('')
 
 const scopeOptions = [
   {
+    value: GDRIVE_SCOPES.driveMetadataReadonly,
+    label: 'Google Drive · 仅读取文件信息',
+    hint: '查看文件列表、名称等元数据',
+  },
+  {
+    value: GDRIVE_SCOPES.driveFile,
+    label: 'Google Drive · 读写应用获准访问的文件',
+    hint: '限应用创建或用户授权给应用的文件，包括 Google 表格',
+  },
+  {
+    value: GDRIVE_SCOPES.driveReadonly,
+    label: 'Google Drive · 只读所有可访问的文件',
+    hint: '查看和下载 Drive 文件，也可通过 Sheets API 读取表格内容',
+  },
+  {
     value: GDRIVE_SCOPES.drive,
-    label: 'Google Drive',
-    hint: '查看、下载、上传和管理 Google Drive 中的所有文件',
+    label: 'Google Drive · 完整访问',
+    hint: '查看、下载、上传和管理所有可访问的 Drive 文件，包括通过 Sheets API 读写表格',
+  },
+  {
+    value: GDRIVE_SCOPES.spreadsheetsReadonly,
+    label: 'Google Sheets · 只读',
+    hint: '读取账号可访问的 Google 表格',
+  },
+  {
+    value: GDRIVE_SCOPES.spreadsheets,
+    label: 'Google Sheets · 读写',
+    hint: '按账号权限读取、创建和编辑 Google 表格',
   },
   {
     value: GDRIVE_SCOPES.androidpublisher,
-    label: 'Google Play 开发者',
-    hint: '访问和管理 Google Play 开发者账号中的应用数据',
+    label: 'Google Play · 发布、订单和应用管理',
+    hint: '可执行的操作及可访问的应用由 Play Console 中的账号权限决定',
+  },
+  {
+    value: GDRIVE_SCOPES.playDeveloperReporting,
+    label: 'Google Play · 开发者报告',
+    hint: '通过独立的 Reporting API 读取 Android vitals 等应用指标',
   },
 ]
 
@@ -91,7 +121,7 @@ function reset() {
     <h2>Google Drive 登录</h2>
     <p class="lead">
       用浏览器走一遍 Google OAuth 授权（系统内置公共客户端，直接登录即可），按需勾选
-      Drive / Google Play 权限，拿到 refresh token 后保存为 Google auth 格式的授权文件。
+      Drive / Sheets / Google Play 权限，拿到 refresh token 后保存为 Google auth 格式的授权文件。
     </p>
 
     <section v-if="phase === 'idle'" class="card">
@@ -104,7 +134,8 @@ function reset() {
             在顶部项目选择器里新建或选中一个项目。
           </li>
           <li>
-            进入「API 和服务 → 库」，搜索 <strong>Google Drive API</strong> 并点击<strong>启用</strong>。
+            进入「API 和服务 → 库」，按用途启用 Google Drive API、Google Sheets API、
+            Google Play Android Developer API 或 Google Play Developer Reporting API。
           </li>
           <li>
             打开左侧
@@ -156,11 +187,16 @@ function reset() {
                 <small>{{ option.hint }}</small>
               </span>
             </label>
+            <p v-if="selectedScopes.includes(GDRIVE_SCOPES.androidpublisher)" class="hint">
+              发布、订单和应用管理共用一个 OAuth scope。要限制到指定应用或操作，请在
+              <a class="link" href="https://play.google.com/console/" target="_blank" rel="noreferrer">Play Console</a>
+              的「用户和权限」中配置，例如仅允许测试轨道发布。
+            </p>
           </div>
         </div>
       </div>
       <div class="actions">
-        <button class="btn" @click="start">浏览器登录</button>
+        <button class="btn" :disabled="!selectedScopes.length" @click="start">浏览器登录</button>
       </div>
       <p class="hint">
         全程在你本机完成、不经过第三方服务器。若提示「未返回 refresh token」，多半是该账号此前已授权过本应用，到
@@ -176,6 +212,11 @@ function reset() {
 
     <section v-else-if="phase === 'done' && creds" class="card">
       <div class="status success">授权成功，refresh token 已就绪</div>
+
+      <div class="field">
+        <span class="field-label">实际授权范围</span>
+        <code class="field-value">{{ creds.scope || 'Google 未返回授权范围' }}</code>
+      </div>
 
       <div class="field-group">
         <h3 class="group-title">凭据</h3>

@@ -23,10 +23,17 @@ const BUILTIN_CLIENT_SECRET: &str = match option_env!("GDRIVE_BUILTIN_CLIENT_SEC
     None => "",
 };
 
-const SCOPE_DRIVE: &str = "https://www.googleapis.com/auth/drive";
-const SCOPE_ANDROIDPUBLISHER: &str = "https://www.googleapis.com/auth/androidpublisher";
 /// 允许请求的 scope 白名单，防止拼出意外的授权范围。
-const ALLOWED_SCOPES: &[&str] = &[SCOPE_DRIVE, SCOPE_ANDROIDPUBLISHER];
+const ALLOWED_SCOPES: &[&str] = &[
+    "https://www.googleapis.com/auth/drive",
+    "https://www.googleapis.com/auth/drive.readonly",
+    "https://www.googleapis.com/auth/drive.file",
+    "https://www.googleapis.com/auth/drive.metadata.readonly",
+    "https://www.googleapis.com/auth/spreadsheets",
+    "https://www.googleapis.com/auth/spreadsheets.readonly",
+    "https://www.googleapis.com/auth/androidpublisher",
+    "https://www.googleapis.com/auth/playdeveloperreporting",
+];
 const AUTH_ENDPOINT: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
 
@@ -66,7 +73,7 @@ pub async fn gdrive_oauth_login(
     if client_id.is_empty() || client_secret.is_empty() {
         return Err("请填写 Client ID 与 Client Secret".into());
     }
-    // 校验 scope 白名单并去重；未指定时默认 Drive 完整读写。
+    // 校验 scope 白名单并去重。
     let mut allowed: Vec<&str> = Vec::new();
     for requested in scopes.unwrap_or_default() {
         let requested = requested.trim();
@@ -83,7 +90,7 @@ pub async fn gdrive_oauth_login(
         }
     }
     if allowed.is_empty() {
-        allowed.push(SCOPE_DRIVE);
+        return Err("请至少选择一项授权范围".into());
     }
     let scope = allowed.join(" ");
 
@@ -161,7 +168,7 @@ pub async fn gdrive_oauth_login(
     let granted_scope = body
         .get("scope")
         .and_then(|v| v.as_str())
-        .unwrap_or(&scope)
+        .unwrap_or_default()
         .to_string();
 
     Ok(GdriveCreds {
